@@ -1,4 +1,4 @@
-/*! Ultimate Hikvision NVR card 0.1.4
+/*! Ultimate Hikvision NVR card 0.1.5
  * https://github.com/deekay2153/ultimate-hikvision-nvr-card
  * MIT licence. Contains the Hikvision NVR card by techmarkai
  * (https://github.com/techmarkai/hikvision-nvr-ha, MIT) and the Arcane PTZ
@@ -742,7 +742,7 @@ if (!customElements.get('arcane-ptz-joystick')) {
 // Read from our own URL (…/ultimate-nvr-card.js?v=1.2.3) rather than a second
 // hand-maintained constant. A version banner that disagrees with the installed
 // integration is worse than none -- it sends you debugging the wrong build.
-const CARD_VERSION = "0.1.4";
+const CARD_VERSION = "0.1.5";
 
 console.info(
   `%c ULTIMATE-NVR-CARD %c ${CARD_VERSION} `,
@@ -7366,6 +7366,116 @@ const customElements = (() => {
         }
       }
       return originalRender.apply(this, args);
+    };
+  });
+
+  // ---- standard-definition streams shown at their real shape --------------------
+  // Analogue (TVI / AHD) recorders often send the small stream as 704x576 or
+  // 720x480 and the like: a widescreen picture packed into a nearly square
+  // frame, meant to be stretched back out when shown. A browser shows those
+  // pixels as they are, so the picture comes out squashed. Any video on the
+  // card with one of these sizes is stretched to `sd_aspect` (default 16:9;
+  // "4:3" for old 4:3 cameras; "off" leaves them as they are).
+  const SD_SIZES = new Set([
+    "704x576", "720x576", "704x480", "720x480",
+    "352x288", "352x240", "960x576", "960x480",
+  ]);
+  const ASPECTS = { "16:9": 16 / 9, "4:3": 4 / 3 };
+
+  customElements.whenDefined(TAG).then(() => {
+    const proto = customElements.get(TAG).prototype;
+    if (proto.__ultSdAspect) return;
+    proto.__ultSdAspect = true;
+
+    const target = (host) => {
+      const option = host._config && host._config.sd_aspect;
+      if (option === "off" || option === false) return 0;
+      return ASPECTS[option] || ASPECTS["16:9"];
+    };
+
+    // Scale the element about its centre so the picture it draws (contain or
+    // cover) has the wanted shape instead of the frame's own.
+    const fit = (video, want) => {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      // Layout size, before any scale of ours.
+      const W = video.offsetWidth;
+      const H = video.offsetHeight;
+      if (!want || !SD_SIZES.has(`${w}x${h}`) || !W || !H) {
+        if (video.__ultSdScale) {
+          video.style.transform = "";
+          video.__ultSdScale = null;
+        }
+        return;
+      }
+      const cover = getComputedStyle(video).objectFit === "cover";
+      const size = (aspect) => {
+        const wide = W / H > aspect;
+        // contain: the side that runs out first; cover: the other one.
+        return wide !== cover ? [H * aspect, H] : [W, W / aspect];
+      };
+      const [nw, nh] = size(w / h);
+      const [tw, th] = size(want);
+      const sx = tw / nw;
+      const sy = th / nh;
+      if (video.__ultSdScale && Math.abs(video.__ultSdScale[0] - sx) < 0.001 &&
+          Math.abs(video.__ultSdScale[1] - sy) < 0.001) return;
+      video.__ultSdScale = [sx, sy];
+      video.style.transformOrigin = "center";
+      video.style.transform = `scale(${sx}, ${sy})`;
+    };
+
+    const videos = (root) => {
+      const out = [];
+      const stack = [root];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node) continue;
+        if (node.tagName === "VIDEO") out.push(node);
+        if (node.shadowRoot) stack.push(...node.shadowRoot.children);
+        if (node.children) stack.push(...node.children);
+      }
+      return out;
+    };
+
+    const scan = (host) => {
+      if (!host.isConnected) {
+        clearInterval(host._ultSdTimer);
+        host._ultSdTimer = null;
+        return;
+      }
+      const want = target(host);
+      for (const video of videos(host.shadowRoot)) {
+        if (!video.__ultSdWatch) {
+          video.__ultSdWatch = true;
+          const again = () => fit(video, target(host));
+          video.addEventListener("loadedmetadata", again);
+          video.addEventListener("resize", again);
+          if (window.ResizeObserver) new ResizeObserver(again).observe(video);
+        }
+        fit(video, want);
+      }
+    };
+
+    // New players appear inside the card at any time (camera switches, live
+    // tiles, replays), so look for them every couple of seconds while shown.
+    const start = (host) => {
+      if (host._ultSdTimer || !host.shadowRoot) return;
+      host._ultSdTimer = setInterval(() => scan(host), 2000);
+      scan(host);
+    };
+
+    const originalRender = proto._render;
+    proto._render = function (...args) {
+      const result = originalRender.apply(this, args);
+      start(this);
+      return result;
+    };
+    const originalConnected = proto.connectedCallback;
+    proto.connectedCallback = function (...args) {
+      const result = originalConnected ? originalConnected.apply(this, args) : undefined;
+      if (this._config) start(this);
+      return result;
     };
   });
 
