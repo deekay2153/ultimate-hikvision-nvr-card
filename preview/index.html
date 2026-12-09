@@ -31,15 +31,29 @@ class FakeCam extends HTMLElement {
   connectedCallback() {
     window.cardConfigs.push(this.cfg);
     const ent = this.cfg.cameras[0].camera_entity;
-    const cv = document.createElement("canvas"); cv.width = 320; cv.height = 180;
+    // ?sd=1: a 704x576 frame with a 16:9 picture packed into it, like an
+    // analogue recorder's small stream; the circle is round only when the
+    // card stretches it back out. ?wipe=1: the player rewrites the video's
+    // style every 3 s, as a real player's redraw can.
+    const q = new URLSearchParams(location.search);
+    const sd = q.get("sd") === "1";
+    const CW = sd ? 704 : 320, CH = sd ? 576 : 180;
+    const cv = document.createElement("canvas"); cv.width = CW; cv.height = CH;
     const cx = cv.getContext("2d"); let n = 0;
-    this._iv = setInterval(() => { cx.fillStyle = `hsl(${(window.hues[ent] || 0) + (n % 20)},45%,45%)`; cx.fillRect(0, 0, 320, 180); cx.fillStyle = "#fff"; cx.fillRect((n * 6) % 320, 80, 30, 20); n += 1; }, 100);
+    this._iv = setInterval(() => {
+      cx.fillStyle = `hsl(${(window.hues[ent] || 0) + (n % 20)},45%,45%)`; cx.fillRect(0, 0, CW, CH);
+      cx.fillStyle = "#fff"; cx.fillRect((n * 6) % CW, CH * 0.44, 30, 20);
+      if (sd) { cx.beginPath(); cx.ellipse(CW / 2, CH / 2, CH * 0.3 * (704 / 576) / (16 / 9), CH * 0.3, 0, 0, 2 * Math.PI); cx.lineWidth = 6; cx.strokeStyle = "#ff0"; cx.stroke(); }
+      n += 1;
+    }, 100);
     const v = document.createElement("video"); v.muted = true; v.autoplay = true; v.playsInline = true;
-    v.style.cssText = "width:100%;height:100%;object-fit:cover;display:block";
+    const css = `width:100%;height:100%;object-fit:${this.cfg.dimensions && this.cfg.dimensions.aspect_ratio_mode === "unconstrained" ? "contain" : "cover"};display:block`;
+    v.style.cssText = css;
+    if (q.get("wipe") === "1") this._wipe = setInterval(() => { v.style.cssText = css; }, 3000);
     v.srcObject = cv.captureStream(10); this.attachShadow({ mode: "open" }).appendChild(v); v.play().catch(() => {});
     this.style.cssText += "display:block;width:100%;height:100%";
   }
-  disconnectedCallback() { clearInterval(this._iv); }
+  disconnectedCallback() { clearInterval(this._iv); clearInterval(this._wipe); }
 }
 customElements.define("advanced-camera-card", FakeCam);
 customElements.define("ha-icon", class extends HTMLElement {

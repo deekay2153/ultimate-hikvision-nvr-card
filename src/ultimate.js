@@ -146,9 +146,15 @@
   // Analogue (TVI / AHD) recorders often send the small stream as 704x576 or
   // 720x480 and the like: a widescreen picture packed into a nearly square
   // frame, meant to be stretched back out when shown. A browser shows those
-  // pixels as they are, so the picture comes out squashed. Any video on the
-  // card with one of these sizes is stretched to `sd_aspect` (default 16:9;
-  // "4:3" for old 4:3 cameras; "off" leaves them as they are).
+  // pixels as they are, so the picture comes out squashed. Any video or still
+  // picture on the card with one of these sizes is stretched to `sd_aspect`
+  // (default 16:9; "4:3" for old 4:3 cameras; "off" leaves them as they are).
+  //
+  // The stretch uses the CSS `scale` property, not `transform`: the camera
+  // player zooms and pans with `transform` and the two combine instead of
+  // overwriting each other. A player that redraws its video can still wipe
+  // the inline style, so every check compares what is really on the element
+  // (0.1.5 only remembered what it had set, and never put it back).
   const SD_SIZES = new Set([
     "704x576", "720x576", "704x480", "720x480",
     "352x288", "352x240", "960x576", "960x480",
@@ -166,22 +172,35 @@
       return ASPECTS[option] || ASPECTS["16:9"];
     };
 
+    const clear = (el) => {
+      if (el.__ultSdScale) {
+        el.__ultSdScale = null;
+        el.__ultSdWant = null;
+        if (el.style.scale) el.style.scale = "";
+        if (el.__ultSdClip) el.style.clipPath = "";
+        el.__ultSdClip = null;
+      }
+    };
+
     // Scale the element about its centre so the picture it draws (contain or
     // cover) has the wanted shape instead of the frame's own.
-    const fit = (video, want) => {
-      const w = video.videoWidth;
-      const h = video.videoHeight;
-      // Layout size, before any scale of ours.
-      const W = video.offsetWidth;
-      const H = video.offsetHeight;
+    const fit = (el, want) => {
+      const w = el.tagName === "VIDEO" ? el.videoWidth : el.naturalWidth;
+      const h = el.tagName === "VIDEO" ? el.videoHeight : el.naturalHeight;
+      // Layout size: `scale` does not change it.
+      const W = el.offsetWidth;
+      const H = el.offsetHeight;
       if (!want || !SD_SIZES.has(`${w}x${h}`) || !W || !H) {
-        if (video.__ultSdScale) {
-          video.style.transform = "";
-          video.__ultSdScale = null;
-        }
+        clear(el);
         return;
       }
-      const cover = getComputedStyle(video).objectFit === "cover";
+      // "fill" already stretches the picture to the box, so leave it alone.
+      const objectFit = getComputedStyle(el).objectFit;
+      if (objectFit !== "cover" && objectFit !== "contain") {
+        clear(el);
+        return;
+      }
+      const cover = objectFit === "cover";
       const size = (aspect) => {
         const wide = W / H > aspect;
         // contain: the side that runs out first; cover: the other one.
@@ -189,26 +208,61 @@
       };
       const [nw, nh] = size(w / h);
       const [tw, th] = size(want);
-      const sx = tw / nw;
-      const sy = th / nh;
-      if (video.__ultSdScale && Math.abs(video.__ultSdScale[0] - sx) < 0.001 &&
-          Math.abs(video.__ultSdScale[1] - sy) < 0.001) return;
-      video.__ultSdScale = [sx, sy];
-      video.style.transformOrigin = "center";
-      video.style.transform = `scale(${sx}, ${sy})`;
+      let sx = tw / nw;
+      let sy = th / nh;
+      let clip = "";
+      if (cover) {
+        // A covering picture must still fill its box: grow it until neither
+        // side is short, then clip it back to the box it had.
+        const k = 1 / Math.min(sx, sy);
+        sx *= k;
+        sy *= k;
+        const ix = ((1 - 1 / sx) / 2) * 100;
+        const iy = ((1 - 1 / sy) / 2) * 100;
+        clip = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}%)`;
+      }
+      const value = `${sx.toFixed(4)} ${sy.toFixed(4)}`;
+      // The browser rewrites values in its own form ("1.4500" -> "1.45"), so
+      // remember what it shows after our write and compare with that; a
+      // compare against our own string would rewrite on every check.
+      if (el.__ultSdWant !== value + clip || el.style.scale !== el.__ultSdScale ||
+          el.style.clipPath !== (el.__ultSdClip || "")) {
+        el.__ultSdWant = value + clip;
+        el.style.transformOrigin = "center";
+        el.style.scale = value;
+        el.style.clipPath = clip;
+        el.__ultSdScale = el.style.scale;
+        el.__ultSdClip = el.style.clipPath || null;
+      }
     };
 
-    const videos = (root) => {
+    const pictures = (root) => {
       const out = [];
       const stack = [root];
       while (stack.length) {
         const node = stack.pop();
         if (!node) continue;
-        if (node.tagName === "VIDEO") out.push(node);
+        if (node.tagName === "VIDEO" || node.tagName === "IMG") out.push(node);
         if (node.shadowRoot) stack.push(...node.shadowRoot.children);
         if (node.children) stack.push(...node.children);
       }
       return out;
+    };
+
+    const watch = (host, el) => {
+      if (el.__ultSdWatch) return;
+      el.__ultSdWatch = true;
+      const again = () => fit(el, target(host));
+      el.addEventListener(el.tagName === "VIDEO" ? "loadedmetadata" : "load", again);
+      if (el.tagName === "VIDEO") el.addEventListener("resize", again);
+      if (window.ResizeObserver) new ResizeObserver(again).observe(el);
+      // Put the stretch straight back if the player rewrites the style.
+      if (window.MutationObserver) {
+        new MutationObserver(() => {
+          if (el.__ultSdScale && (el.style.scale !== el.__ultSdScale ||
+              el.style.clipPath !== (el.__ultSdClip || ""))) again();
+        }).observe(el, { attributes: true, attributeFilter: ["style"] });
+      }
     };
 
     const scan = (host) => {
@@ -218,15 +272,9 @@
         return;
       }
       const want = target(host);
-      for (const video of videos(host.shadowRoot)) {
-        if (!video.__ultSdWatch) {
-          video.__ultSdWatch = true;
-          const again = () => fit(video, target(host));
-          video.addEventListener("loadedmetadata", again);
-          video.addEventListener("resize", again);
-          if (window.ResizeObserver) new ResizeObserver(again).observe(video);
-        }
-        fit(video, want);
+      for (const el of pictures(host.shadowRoot)) {
+        watch(host, el);
+        fit(el, want);
       }
     };
 
