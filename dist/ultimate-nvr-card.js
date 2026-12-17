@@ -1,4 +1,4 @@
-/*! Ultimate Hikvision NVR card 0.1.6
+/*! Ultimate Hikvision NVR card 0.1.7
  * https://github.com/deekay2153/ultimate-hikvision-nvr-card
  * MIT licence. Contains the Hikvision NVR card by techmarkai
  * (https://github.com/techmarkai/hikvision-nvr-ha, MIT) and the Arcane PTZ
@@ -742,7 +742,7 @@ if (!customElements.get('arcane-ptz-joystick')) {
 // Read from our own URL (…/ultimate-nvr-card.js?v=1.2.3) rather than a second
 // hand-maintained constant. A version banner that disagrees with the installed
 // integration is worse than none -- it sends you debugging the wrong build.
-const CARD_VERSION = "0.1.6";
+const CARD_VERSION = "0.1.7";
 
 console.info(
   `%c ULTIMATE-NVR-CARD %c ${CARD_VERSION} `,
@@ -3766,11 +3766,17 @@ customElements.whenDefined("ultimate-nvr-card").then(() => {
 
   // Recordings on Apple devices. The card plays history as a live-remuxed MP4,
   // which iPhones refuse (H.265 tagged the non-Apple way, and no byte ranges).
-  // Where the browser plays HLS natively (Safari / iOS), ask the integration
-  // for its HLS playback URL instead. Any failure falls back to the MP4 path.
+  // On Safari / iOS, ask the integration for its HLS playback URL instead. Any
+  // failure falls back to the MP4 path. Only Apple: Android web views (the
+  // Home Assistant app) and newer Chrome also say they play HLS, but their
+  // HLS replays came up blank, while the MP4 path plays there as it does in
+  // Firefox. Same test as the fast-replay layer (wall-extras.js).
   const nativeHls = (() => {
     try {
-      return !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
+      return (
+        !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl") &&
+        navigator.vendor === "Apple Computer, Inc."
+      );
     } catch (_) {
       return false;
     }
@@ -7492,6 +7498,51 @@ const customElements = (() => {
       }
     };
 
+    // `sd_debug: true`: a small panel on the card listing every picture it
+    // holds, with the size the browser reports, the box it is drawn in and the
+    // stretch applied. For pinning down a picture that comes out the wrong
+    // shape on one device (a screenshot of the panel says it all).
+    const report = (host, list) => {
+      const root = host.shadowRoot;
+      let panel = root.querySelector(".ult-sd-debug");
+      if (!(host._config && host._config.sd_debug)) {
+        if (panel) panel.remove();
+        return;
+      }
+      if (!panel) {
+        panel = document.createElement("pre");
+        panel.className = "ult-sd-debug";
+        panel.style.cssText =
+          "position:fixed;left:8px;bottom:8px;z-index:2147483647;margin:0;" +
+          "padding:6px 8px;max-width:calc(100vw - 16px);overflow:hidden;" +
+          "white-space:pre-wrap;font:11px/1.35 monospace;color:#fff;" +
+          "background:rgba(0,0,0,.78);border-radius:6px;pointer-events:none";
+        root.appendChild(panel);
+      }
+      const n = (v) => Math.round(v);
+      // Every video, and the pictures big enough to matter: the timeline's
+      // small thumbnails would push the useful lines off the screen.
+      const shown = list.filter((el) => el.tagName === "VIDEO" || el.offsetWidth >= 120);
+      const lines = shown.map((el) => {
+        const w = el.tagName === "VIDEO" ? el.videoWidth : el.naturalWidth;
+        const h = el.tagName === "VIDEO" ? el.videoHeight : el.naturalHeight;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return (
+          `${el.tagName === "VIDEO" ? "video" : "image"} ${w}x${h}` +
+          ` box ${el.offsetWidth}x${el.offsetHeight}` +
+          ` shown ${n(r.width)}x${n(r.height)}@${n(r.left)},${n(r.top)}` +
+          ` fit ${cs.objectFit} scale ${el.style.scale || "-"}` +
+          (cs.transform && cs.transform !== "none" ? ` transform ${cs.transform}` : "")
+        );
+      });
+      const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, "");
+      panel.textContent =
+        `card 0.1.7 sd_aspect ${(host._config && host._config.sd_aspect) || "16:9"}\n` +
+        `${ua}\n${lines.join("\n") || "no pictures"}` +
+        (list.length > shown.length ? `\n+${list.length - shown.length} small pictures` : "");
+    };
+
     const scan = (host) => {
       if (!host.isConnected) {
         clearInterval(host._ultSdTimer);
@@ -7499,9 +7550,15 @@ const customElements = (() => {
         return;
       }
       const want = target(host);
-      for (const el of pictures(host.shadowRoot)) {
+      const list = pictures(host.shadowRoot);
+      for (const el of list) {
         watch(host, el);
         fit(el, want);
+      }
+      try {
+        report(host, list);
+      } catch (_) {
+        /* the readout must never stop the stretch */
       }
     };
 

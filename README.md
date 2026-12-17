@@ -84,6 +84,7 @@ Everything is optional; anything you set wins over what the card works out.
 | `go2rtc_url` | none | Play go2rtc streams instead of Home Assistant's own streaming (faster starts). |
 | `apple_fast_replays` | `false` | iPhone / iPad (iOS 17.1+): play replays from the recorder's fast download, starting in about a second instead of 10-20 s. See [Replays](#replays). |
 | `sd_aspect` | `16:9` | Shape for standard-definition streams (704×576, 720×480 and the like, common on analogue/TVI recorders), which are stored squashed. Applies to live video, replays and still pictures (snapshots, event thumbnails). `4:3` for old 4:3 cameras, `off` to show them as sent. |
+| `sd_debug` | `false` | Shows a small panel listing each picture's reported size, its box and the stretch applied. For reporting a picture that comes out the wrong shape: turn it on, take a screenshot, turn it off. |
 | `ring_photo_days` | off | Delete doorbell photos older than this many days. See [Doorbell photos](#doorbell-photos). |
 | `fast_live` | found for you | Per camera: `name`, `ring`, `ring_label`, `buttons`, `stream`. |
 | `ptz` | found for you | `channel`, `presets`, `linked`, `ring_follow`, `joystick`. |

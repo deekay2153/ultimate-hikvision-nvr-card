@@ -265,6 +265,51 @@
       }
     };
 
+    // `sd_debug: true`: a small panel on the card listing every picture it
+    // holds, with the size the browser reports, the box it is drawn in and the
+    // stretch applied. For pinning down a picture that comes out the wrong
+    // shape on one device (a screenshot of the panel says it all).
+    const report = (host, list) => {
+      const root = host.shadowRoot;
+      let panel = root.querySelector(".ult-sd-debug");
+      if (!(host._config && host._config.sd_debug)) {
+        if (panel) panel.remove();
+        return;
+      }
+      if (!panel) {
+        panel = document.createElement("pre");
+        panel.className = "ult-sd-debug";
+        panel.style.cssText =
+          "position:fixed;left:8px;bottom:8px;z-index:2147483647;margin:0;" +
+          "padding:6px 8px;max-width:calc(100vw - 16px);overflow:hidden;" +
+          "white-space:pre-wrap;font:11px/1.35 monospace;color:#fff;" +
+          "background:rgba(0,0,0,.78);border-radius:6px;pointer-events:none";
+        root.appendChild(panel);
+      }
+      const n = (v) => Math.round(v);
+      // Every video, and the pictures big enough to matter: the timeline's
+      // small thumbnails would push the useful lines off the screen.
+      const shown = list.filter((el) => el.tagName === "VIDEO" || el.offsetWidth >= 120);
+      const lines = shown.map((el) => {
+        const w = el.tagName === "VIDEO" ? el.videoWidth : el.naturalWidth;
+        const h = el.tagName === "VIDEO" ? el.videoHeight : el.naturalHeight;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return (
+          `${el.tagName === "VIDEO" ? "video" : "image"} ${w}x${h}` +
+          ` box ${el.offsetWidth}x${el.offsetHeight}` +
+          ` shown ${n(r.width)}x${n(r.height)}@${n(r.left)},${n(r.top)}` +
+          ` fit ${cs.objectFit} scale ${el.style.scale || "-"}` +
+          (cs.transform && cs.transform !== "none" ? ` transform ${cs.transform}` : "")
+        );
+      });
+      const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, "");
+      panel.textContent =
+        `card __CARD_VERSION__ sd_aspect ${(host._config && host._config.sd_aspect) || "16:9"}\n` +
+        `${ua}\n${lines.join("\n") || "no pictures"}` +
+        (list.length > shown.length ? `\n+${list.length - shown.length} small pictures` : "");
+    };
+
     const scan = (host) => {
       if (!host.isConnected) {
         clearInterval(host._ultSdTimer);
@@ -272,9 +317,15 @@
         return;
       }
       const want = target(host);
-      for (const el of pictures(host.shadowRoot)) {
+      const list = pictures(host.shadowRoot);
+      for (const el of list) {
         watch(host, el);
         fit(el, want);
+      }
+      try {
+        report(host, list);
+      } catch (_) {
+        /* the readout must never stop the stretch */
       }
     };
 

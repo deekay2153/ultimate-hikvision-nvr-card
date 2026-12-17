@@ -58,7 +58,8 @@ def base_card() -> str:
 
 
 def layer(name: str) -> str:
-    return OLD_TAG_RE.sub(NEW_TAG, (SRC / name).read_text(encoding="utf-8"))
+    text = (SRC / name).read_text(encoding="utf-8").replace("__CARD_VERSION__", VERSION)
+    return OLD_TAG_RE.sub(NEW_TAG, text)
 
 
 def main() -> None:

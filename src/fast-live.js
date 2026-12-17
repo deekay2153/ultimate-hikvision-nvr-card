@@ -1960,11 +1960,17 @@ customElements.whenDefined("hikvision-nvr-card").then(() => {
 
   // Recordings on Apple devices. The card plays history as a live-remuxed MP4,
   // which iPhones refuse (H.265 tagged the non-Apple way, and no byte ranges).
-  // Where the browser plays HLS natively (Safari / iOS), ask the integration
-  // for its HLS playback URL instead. Any failure falls back to the MP4 path.
+  // On Safari / iOS, ask the integration for its HLS playback URL instead. Any
+  // failure falls back to the MP4 path. Only Apple: Android web views (the
+  // Home Assistant app) and newer Chrome also say they play HLS, but their
+  // HLS replays came up blank, while the MP4 path plays there as it does in
+  // Firefox. Same test as the fast-replay layer (wall-extras.js).
   const nativeHls = (() => {
     try {
-      return !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
+      return (
+        !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl") &&
+        navigator.vendor === "Apple Computer, Inc."
+      );
     } catch (_) {
       return false;
     }
