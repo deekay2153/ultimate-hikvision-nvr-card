@@ -13,6 +13,9 @@
   const TAG = "ultimate-nvr-card";
   const STICK = "arcane-ptz-joystick";
   const ZOOM_SPEED = 60;
+  const PLAYS_H265 = ["hvc1.1.6.L150.B0", "hev1.1.6.L150.B0"].some(
+    (codec) => !!document.createElement("video").canPlayType(`video/mp4; codecs="${codec}"`)
+  );
 
   // ---- defaults and zero config -------------------------------------------------
   customElements.whenDefined(TAG).then(() => {
@@ -159,6 +162,11 @@
     "704x576", "720x576", "704x480", "720x480",
     "352x288", "352x240", "960x576", "960x480",
   ]);
+  // A 960-wide stream can also say its pixels are 11:15, not square. Browsers
+  // that honour that report a taller picture: 960x576 becomes 960x785.
+  const isSd = (w, h) =>
+    SD_SIZES.has(`${w}x${h}`) ||
+    (w === 960 && (Math.abs(h - 785) <= 1 || Math.abs(h - 655) <= 1));
   const ASPECTS = { "16:9": 16 / 9, "4:3": 4 / 3 };
 
   customElements.whenDefined(TAG).then(() => {
@@ -179,44 +187,49 @@
         if (el.style.scale) el.style.scale = "";
         if (el.__ultSdClip) el.style.clipPath = "";
         el.__ultSdClip = null;
+        if (el.style.objectFit === "fill") el.style.objectFit = "";
+        el.__ultSdMode = null;
       }
     };
 
-    // Scale the element about its centre so the picture it draws (contain or
-    // cover) has the wanted shape instead of the frame's own.
+    // Is what we last wrote still on the element?
+    const intact = (el) =>
+      el.style.scale === el.__ultSdScale &&
+      el.style.clipPath === (el.__ultSdClip || "") &&
+      el.style.objectFit === "fill";
+
+    // Let the picture fill its whole box, then scale the box to the wanted
+    // shape. The stretch then depends on the box alone. Up to 0.1.7 it was
+    // worked out from the size the browser reports, and an Android web view
+    // was seen reporting 960x576 while drawing a 1.22:1 picture.
     const fit = (el, want) => {
       const w = el.tagName === "VIDEO" ? el.videoWidth : el.naturalWidth;
       const h = el.tagName === "VIDEO" ? el.videoHeight : el.naturalHeight;
       // Layout size: `scale` does not change it.
       const W = el.offsetWidth;
       const H = el.offsetHeight;
-      if (!want || !SD_SIZES.has(`${w}x${h}`) || !W || !H) {
+      if (!want || !isSd(w, h) || !W || !H) {
         clear(el);
         return;
       }
-      // "fill" already stretches the picture to the box, so leave it alone.
-      const objectFit = getComputedStyle(el).objectFit;
-      if (objectFit !== "cover" && objectFit !== "contain") {
+      // The player's own choice, from before we set "fill" over it. A player
+      // that rewrites the style shows its choice again.
+      const now = getComputedStyle(el).objectFit;
+      const mode = now === "fill" && el.style.objectFit === "fill" ? el.__ultSdMode : now;
+      // A player that fills the box itself is left alone.
+      if (mode !== "cover" && mode !== "contain") {
         clear(el);
         return;
       }
-      const cover = objectFit === "cover";
-      const size = (aspect) => {
-        const wide = W / H > aspect;
-        // contain: the side that runs out first; cover: the other one.
-        return wide !== cover ? [H * aspect, H] : [W, W / aspect];
-      };
-      const [nw, nh] = size(w / h);
-      const [tw, th] = size(want);
-      let sx = tw / nw;
-      let sy = th / nh;
+      const cover = mode === "cover";
+      const wide = W / H > want;
+      // contain: the side that runs out first; cover: the other one.
+      const [tw, th] = wide !== cover ? [H * want, H] : [W, W / want];
+      const sx = tw / W;
+      const sy = th / H;
       let clip = "";
       if (cover) {
-        // A covering picture must still fill its box: grow it until neither
-        // side is short, then clip it back to the box it had.
-        const k = 1 / Math.min(sx, sy);
-        sx *= k;
-        sy *= k;
+        // Bigger than the box on one side: clip it back to the box it had.
         const ix = ((1 - 1 / sx) / 2) * 100;
         const iy = ((1 - 1 / sy) / 2) * 100;
         clip = `inset(${iy.toFixed(2)}% ${ix.toFixed(2)}%)`;
@@ -225,9 +238,10 @@
       // The browser rewrites values in its own form ("1.4500" -> "1.45"), so
       // remember what it shows after our write and compare with that; a
       // compare against our own string would rewrite on every check.
-      if (el.__ultSdWant !== value + clip || el.style.scale !== el.__ultSdScale ||
-          el.style.clipPath !== (el.__ultSdClip || "")) {
+      if (el.__ultSdWant !== value + clip || !intact(el)) {
         el.__ultSdWant = value + clip;
+        el.__ultSdMode = mode;
+        el.style.setProperty("object-fit", "fill", "important");
         el.style.transformOrigin = "center";
         el.style.scale = value;
         el.style.clipPath = clip;
@@ -259,8 +273,7 @@
       // Put the stretch straight back if the player rewrites the style.
       if (window.MutationObserver) {
         new MutationObserver(() => {
-          if (el.__ultSdScale && (el.style.scale !== el.__ultSdScale ||
-              el.style.clipPath !== (el.__ultSdClip || ""))) again();
+          if (el.__ultSdScale && !intact(el)) again();
         }).observe(el, { attributes: true, attributeFilter: ["style"] });
       }
     };
@@ -269,10 +282,17 @@
     // holds, with the size the browser reports, the box it is drawn in and the
     // stretch applied. For pinning down a picture that comes out the wrong
     // shape on one device (a screenshot of the panel says it all).
+    const inEditor = (host) => {
+      for (let n = host; n; n = n.assignedSlot || n.parentNode || n.host) {
+        if (/^HUI-(CARD-PREVIEW|DIALOG-EDIT-CARD)$/.test(n.tagName || "")) return true;
+      }
+      return false;
+    };
     const report = (host, list) => {
       const root = host.shadowRoot;
       let panel = root.querySelector(".ult-sd-debug");
-      if (!(host._config && host._config.sd_debug)) {
+      // Not in the card editor: there it covered the Save button.
+      if (!(host._config && host._config.sd_debug) || inEditor(host)) {
         if (panel) panel.remove();
         return;
       }
@@ -299,14 +319,17 @@
           `${el.tagName === "VIDEO" ? "video" : "image"} ${w}x${h}` +
           ` box ${el.offsetWidth}x${el.offsetHeight}` +
           ` shown ${n(r.width)}x${n(r.height)}@${n(r.left)},${n(r.top)}` +
-          ` fit ${cs.objectFit} scale ${el.style.scale || "-"}` +
+          ` fit ${el.__ultSdMode ? `${el.__ultSdMode}>` : ""}${cs.objectFit} scale ${el.style.scale || "-"}` +
+          (el.tagName === "VIDEO" ? ` ready ${el.readyState}${el.error ? ` error ${el.error.code}` : ""}` : "") +
           (cs.transform && cs.transform !== "none" ? ` transform ${cs.transform}` : "")
         );
       });
       const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, "");
       panel.textContent =
         `card __CARD_VERSION__ sd_aspect ${(host._config && host._config.sd_aspect) || "16:9"}\n` +
-        `${ua}\n${lines.join("\n") || "no pictures"}` +
+        `${ua}\nh265 ${PLAYS_H265 ? "yes" : "no"}` +
+        (host._playbackUrl ? ` replay ${host._playbackUrl.split("/").slice(-3).join("/")}` : "") +
+        `\n${lines.join("\n") || "no pictures"}` +
         (list.length > shown.length ? `\n+${list.length - shown.length} small pictures` : "");
     };
 
@@ -347,6 +370,47 @@
     proto.connectedCallback = function (...args) {
       const result = originalConnected ? originalConnected.apply(this, args) : undefined;
       if (this._config) start(this);
+      return result;
+    };
+  });
+
+  // ---- a recording that will not play says so ------------------------------------
+  // Recordings are the camera's main stream, often H.265, which many Chrome and
+  // Android devices cannot decode. That used to leave a black box, or Android's
+  // big grey play symbol, with no hint why.
+  customElements.whenDefined(TAG).then(() => {
+    const proto = customElements.get(TAG).prototype;
+    if (proto.__ultReplayNotice || !proto._renderPlayback) return;
+    proto.__ultReplayNotice = true;
+    const notice = (stage, video) => {
+      if (!video.isConnected || video.readyState >= 2 || stage.querySelector(".ult-replay-note")) return;
+      const note = document.createElement("div");
+      note.className = "ult-replay-note";
+      note.style.cssText =
+        "position:absolute;inset:0;z-index:1;display:flex;align-items:center;" +
+        "justify-content:center;padding:24px;text-align:center;color:#fff;" +
+        "background:rgba(10,12,18,.92);font-size:15px;line-height:1.5;pointer-events:none";
+      note.textContent = PLAYS_H265
+        ? "This recording did not start on this device."
+        : "This recording did not start. This device cannot play H.265 video: " +
+          "if the camera records in H.265, set its main stream (also the one for events) to H.264.";
+      stage.appendChild(note);
+      video.addEventListener("loadeddata", () => note.remove(), { once: true });
+    };
+    const original = proto._renderPlayback;
+    proto._renderPlayback = function (stage, ...rest) {
+      const result = original.call(this, stage, ...rest);
+      Promise.resolve(result)
+        .then(() => {
+          const video = stage && stage.querySelector && stage.querySelector("video");
+          if (!video || video.__ultNotice) return;
+          video.__ultNotice = true;
+          // The fast route swaps in the slower one by itself on an error or
+          // after 8 s; only a video still on the page after that is stuck.
+          video.addEventListener("error", () => setTimeout(() => notice(stage, video), 1500));
+          setTimeout(() => notice(stage, video), 20000);
+        })
+        .catch(() => {});
       return result;
     };
   });
